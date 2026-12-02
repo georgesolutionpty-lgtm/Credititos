@@ -61,8 +61,9 @@ const proximaQuincena = (fecha) => {
 
 // Cálculo único de un pago (lo usan administrador, proveedor y el botón rápido).
 // interesPendiente = interés que el cliente quedó debiendo por pagos parciales anteriores.
-const calcularPagoPrestamo=(p,tc,tasaProv,pago,soloCapital)=>{
-  const ahora=new Date(), prox=new Date(p.proximoPago+"T00:00:00");
+// fechaRef = fecha del pago (si el pago es de una quincena anterior, solo cuenta hasta esa fecha)
+const calcularPagoPrestamo=(p,tc,tasaProv,pago,soloCapital,fechaRef)=>{
+  const ahora=fechaRef?new Date(fechaRef+"T00:00:00"):new Date(), prox=new Date(p.proximoPago+"T00:00:00");
   let extras=0;
   if(ahora>prox){
     let cursor=new Date(prox);
@@ -491,7 +492,7 @@ function ProvRegistrarPago({datos,proveedor,actualizar}){
     const pago=parseFloat(montoPago);
     if(!p||!pago||pago<=0) return null;
     const tc=p.tasaCliente||0.15, tasaProv=proveedor.tasa/100;
-    const r=calcularPagoPrestamo(p,tc,tasaProv,pago,soloCapital);
+    const r=calcularPagoPrestamo(p,tc,tasaProv,pago,soloCapital,fechaPago);
     return {pago,tc,totales:r.quincenasTotales,...r};
   };
   const d=calc();
@@ -2546,7 +2547,7 @@ function Pagos({datos,actualizar}){
     const prov=provMap[p.proveedor]; if(!prov) return;
     const tc=p.tasaCliente||0.15;
     const tasaProv=prov.tasa/100;
-    const r=calcularPagoPrestamo(p,tc,tasaProv,parseFloat(montoPago),soloCapital);
+    const r=calcularPagoPrestamo(p,tc,tasaProv,parseFloat(montoPago),soloCapital,fechaPago);
     setDetalle({...r,tc,prov,p,soloCapital});
   };
   const registrar=()=>{
@@ -2602,7 +2603,7 @@ function Pagos({datos,actualizar}){
         })}
       </select>
       <input style={s.input} type="number" placeholder="Monto recibido ($)" value={montoPago} onChange={e=>{setMontoPago(e.target.value);setDetalle(null);}}/>
-      <input style={s.input} type="date" value={fechaPago} onChange={e=>setFechaPago(e.target.value)}/>
+      <input style={s.input} type="date" value={fechaPago} onChange={e=>{setFechaPago(e.target.value);setDetalle(null);}}/>
       <input style={s.input} placeholder="Nota (opcional)" value={nota} onChange={e=>setNota(e.target.value)}/>
       <label style={{display:"flex",alignItems:"center",gap:6,fontSize:13,color:"#475569",whiteSpace:"nowrap"}}>
         <input type="checkbox" checked={soloCapital} onChange={e=>{setSoloCapital(e.target.checked);setDetalle(null);}}/>
