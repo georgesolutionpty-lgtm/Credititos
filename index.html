@@ -48,7 +48,24 @@
 const COLORES = ["#2563eb","#059669","#7c3aed","#d97706","#dc2626","#0891b2"];
 
 const fmt = (n) => new Intl.NumberFormat("es-CR",{style:"currency",currency:"USD"}).format(n||0);
-const hoy = () => new Date().toISOString().split("T")[0];
+// Fecha local (Panamá). Antes usaba UTC y después de las 7 pm daba el día siguiente.
+const hoy = () => {const d=new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");};
+
+// FECHA DE TRABAJO: sirve para cerrar una quincena atrasada como si hoy fuera esa fecha.
+// Se guarda SOLO en este dispositivo (no toca la base de datos).
+const FT_KEY="prestjrc_fechaTrabajo";
+const fechaTrabajoGuardada=()=>{try{return localStorage.getItem(FT_KEY)||"";}catch(e){return "";}};
+const fechaEfectiva=()=>fechaTrabajoGuardada()||hoy();
+const ahoraEfectivo=()=>{const f=fechaTrabajoGuardada();return f?new Date(f+"T12:00:00"):new Date();};
+// Límites de la quincena de cobro que contiene la fecha ref (desde incluido, hasta excluido)
+const limitesQuincena=(ref)=>{
+  const y=ref.getFullYear(),m=ref.getMonth()+1,d=ref.getDate();
+  const P=n=>String(n).padStart(2,"0");
+  if(d>=30){const ny=m===12?y+1:y,nm=m===12?1:m+1;return {desde:y+"-"+P(m)+"-30",hasta:ny+"-"+P(nm)+"-15"};}
+  if(d>=15) return {desde:y+"-"+P(m)+"-15",hasta:y+"-"+P(m)+"-30"};
+  const py=m===1?y-1:y,pm=m===1?12:m-1;
+  return {desde:py+"-"+P(pm)+"-30",hasta:y+"-"+P(m)+"-15"};
+};
 
 const proximaQuincena = (fecha) => {
   const d = new Date(fecha+"T00:00:00");
@@ -477,7 +494,7 @@ function ProvRegistrarPago({datos,proveedor,actualizar}){
   const [buscar,setBuscar]=React.useState("");
   const [prestamoId,setPrestamoId]=React.useState("");
   const [montoPago,setMontoPago]=React.useState("");
-  const [fechaPago,setFechaPago]=React.useState(hoy());
+  const [fechaPago,setFechaPago]=React.useState(fechaEfectiva());
   const [soloCapital,setSoloCapital]=React.useState(false);
   const [msg,setMsg]=React.useState("");
   const [bloqueado,setBloqueado]=React.useState(false);
@@ -932,6 +949,7 @@ function App(){
     <nav style={s.nav}>
       {tabs.map(t=><button key={t.id} onClick={()=>setVista(t.id)} style={{...s.tab,...(vista===t.id?s.tabActive:{})}}>{t.label}</button>)}
     </nav>
+    <FechaTrabajo/>
     <main style={s.main}>
       {vista==="dashboard"   && <Dashboard   datos={datos} solicitudes={solicitudes} setSolicitudes={setSolicitudes} actualizar={actualizar}/>}
       {vista==="proveedores" && <Proveedores datos={datos} actualizar={actualizar}/>}
@@ -942,6 +960,40 @@ function App(){
       {vista==="reportes"    && <Reportes    datos={datos}/>}
       {vista==="actividad"   && <Actividad/>}
     </main>
+  </div>;
+}
+
+function FechaTrabajo(){
+  const actual=fechaTrabajoGuardada();
+  const P=n=>String(n).padStart(2,"0");
+  const opciones=[];
+  const t=new Date(); let y=t.getFullYear(), m=t.getMonth()+1; const h=hoy();
+  for(let k=0;k<6&&opciones.length<8;k++){
+    const ultimo=new Date(y,m,0).getDate();
+    [Math.min(30,ultimo),15].forEach(dd=>{const f=y+"-"+P(m)+"-"+P(dd); if(f<=h) opciones.push(f);});
+    m--; if(m===0){m=12;y--;}
+  }
+  if(actual&&!opciones.includes(actual)) opciones.push(actual);
+  const cambiar=(v)=>{
+    try{ if(v) localStorage.setItem(FT_KEY,v); else localStorage.removeItem(FT_KEY); }catch(e){}
+    window.location.reload();
+  };
+  const sel={padding:"6px 8px",borderRadius:6,border:"1px solid #cbd5e1",fontSize:13};
+  if(!actual) return <div style={{background:"#f1f5f9",padding:"6px 16px",fontSize:12,color:"#475569",display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
+    <span>📅 Fecha de trabajo:</span>
+    <select style={sel} value="" onChange={e=>cambiar(e.target.value)}>
+      <option value="">Automática (hoy {h})</option>
+      {opciones.map(f=><option key={f} value={f}>Cerrar quincena del {f}</option>)}
+    </select>
+  </div>;
+  return <div style={{background:"#fef3c7",borderBottom:"2px solid #f59e0b",padding:"8px 16px",fontSize:13,color:"#92400e",display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"}}>
+    <b>⚠ Trabajando como si hoy fuera {actual}.</b>
+    <span>La mora, el interés y las hojas usan esa fecha.</span>
+    <select style={sel} value={actual} onChange={e=>cambiar(e.target.value)}>
+      <option value="">Automática (hoy {h})</option>
+      {opciones.map(f=><option key={f} value={f}>Cerrar quincena del {f}</option>)}
+    </select>
+    <button style={{padding:"6px 12px",borderRadius:6,border:"none",background:"#d97706",color:"#fff",fontWeight:600,fontSize:13,cursor:"pointer"}} onClick={()=>cambiar("")}>Volver a hoy</button>
   </div>;
 }
 
@@ -984,7 +1036,7 @@ function Dashboard({datos,solicitudes=[],setSolicitudes,actualizar}){
   const capitalEsteMes=pagosEsteMes.reduce((s,p)=>s+(p.capitalAplicado||0),0);
 
   // Clientes en mora (próximo pago vencido más de 3 días)
-  const ahora=new Date();
+  const ahora=ahoraEfectivo();
   const enMora=activos.map(p=>({...p,cliente:datos.clientes.find(c=>c.id===p.clienteId)}))
     .filter(p=>{
       if(!p.proximoPago) return false;
@@ -1033,7 +1085,7 @@ function Dashboard({datos,solicitudes=[],setSolicitudes,actualizar}){
   const exportarHojaCobro=()=>{
     const {jsPDF}=window.jspdf;
     const doc=new jsPDF();
-    const ahoraM2=new Date();
+    const ahoraM2=ahoraEfectivo();
 
     const deudores=activos.map(p=>{
       const cl=datos.clientes.find(c=>c.id===p.clienteId);
@@ -1109,7 +1161,7 @@ function Dashboard({datos,solicitudes=[],setSolicitudes,actualizar}){
       </div>)}
     </div>}
     {(()=>{
-      const ahoraM=new Date();
+      const ahoraM=ahoraEfectivo();
       const cronicos=activos.map(p=>{
         if(!p.proximoPago) return null;
         const prox=new Date(p.proximoPago+"T00:00:00");
@@ -1140,9 +1192,9 @@ function Dashboard({datos,solicitudes=[],setSolicitudes,actualizar}){
       <h2 style={{...s.h2,margin:0}}>Resumen general</h2>
       <button style={{...s.btnSec,fontSize:12}} onClick={()=>{
         const ventana=window.open("","_blank");
-        const fecha=hoy();
+        const fecha=fechaEfectiva();
         const linea="border-bottom:2px solid #555;display:inline-block;min-width:55px;";
-        const ahoraQ=new Date();
+        const ahoraQ=ahoraEfectivo();
         const quincenasAtrasadas=(proximoPago)=>{
           if(!proximoPago) return 0;
           const prox=new Date(proximoPago+"T00:00:00");
@@ -1243,7 +1295,7 @@ function Dashboard({datos,solicitudes=[],setSolicitudes,actualizar}){
       }}>🖨 Imprimir quincena</button>
       <button style={{padding:"10px 16px",background:"#0891b2",color:"#fff",border:"none",borderRadius:8,fontSize:14,cursor:"pointer",fontWeight:600}} onClick={()=>{
         const ventana=window.open("","_blank");
-        const fecha=hoy();
+        const fecha=fechaEfectiva();
         // Consolidar por cliente
         const porCliente={};
         activos.forEach(p=>{
@@ -1282,7 +1334,7 @@ function Dashboard({datos,solicitudes=[],setSolicitudes,actualizar}){
         ventana.document.close();
       }}>📋 Consolidado simple</button>
       <button style={{padding:"10px 16px",background:"#059669",color:"#fff",border:"none",borderRadius:8,fontSize:14,cursor:"pointer",fontWeight:600}} onClick={()=>{
-        const fecha=hoy();
+        const fecha=fechaEfectiva();
         const linea="border-bottom:2px solid #555;display:inline-block;min-width:55px;";
         datos.proveedores.forEach(pv=>{
           const prestamosDelProv=activos.filter(p=>p.proveedor===pv.id);
@@ -1330,18 +1382,12 @@ function Dashboard({datos,solicitudes=[],setSolicitudes,actualizar}){
       <button style={{padding:"10px 16px",background:"#7c3aed",color:"#fff",border:"none",borderRadius:8,fontSize:14,cursor:"pointer",fontWeight:600}} onClick={()=>{
         if(!confirm("¿Generar liquidaciones de TODOS los proveedores de la quincena actual?")) return;
         const {jsPDF}=window.jspdf;
-        const hoyD=new Date();
-        const dia=hoyD.getDate();
-        let inicioQ;
-        if(dia>=15&&dia<30){inicioQ=new Date(hoyD.getFullYear(),hoyD.getMonth(),15);}
-        else if(dia>=30){inicioQ=new Date(hoyD.getFullYear(),hoyD.getMonth(),30);}
-        else {inicioQ=new Date(hoyD.getFullYear(),hoyD.getMonth()-1,30);}
-        const strDesde=inicioQ.toISOString().split("T")[0];
+        const {desde:strDesde,hasta:strHasta}=limitesQuincena(ahoraEfectivo());
         let generados=0;
         datos.proveedores.forEach(prov=>{
           const pagosProv=datos.pagos.filter(pg=>{
             const pr=datos.prestamos.find(x=>x.id===pg.prestamoId);
-            return pr&&pr.proveedor===prov.id&&pg.fecha&&pg.fecha>=strDesde;
+            return pr&&pr.proveedor===prov.id&&pg.fecha&&pg.fecha>=strDesde&&pg.fecha<strHasta;
           });
           if(pagosProv.length===0) return;
           const doc=new jsPDF();
@@ -1374,11 +1420,11 @@ function Dashboard({datos,solicitudes=[],setSolicitudes,actualizar}){
           doc.setFillColor(5,150,105);doc.rect(20,y,170,12,"F");
           doc.setTextColor(255,255,255);doc.setFontSize(13);doc.setFont("helvetica","bold");
           doc.text("TOTAL ACH: $"+totACH.toFixed(2),105,y+8.5,{align:"center"});
-          doc.save("Cierre_"+prov.nombre.replace(/ /g,"_")+"_"+hoy()+".pdf");
+          doc.save("Cierre_"+prov.nombre.replace(/ /g,"_")+"_"+strDesde+".pdf");
           generados++;
         });
         // Generar PDF de MI GANANCIA de la quincena
-        const todosPagosQuincena=datos.pagos.filter(pg=>pg.fecha&&pg.fecha>=strDesde);
+        const todosPagosQuincena=datos.pagos.filter(pg=>pg.fecha&&pg.fecha>=strDesde&&pg.fecha<strHasta);
         const totalCobrado=todosPagosQuincena.reduce((s,pg)=>s+(pg.monto||0),0);
         const totalProveedores=todosPagosQuincena.reduce((s,pg)=>s+(pg.gananciaProv||0)+(pg.capitalAplicado||0),0);
         const miGanancia=todosPagosQuincena.reduce((s,pg)=>s+(pg.gananciaJorge||0),0);
@@ -1387,7 +1433,7 @@ function Dashboard({datos,solicitudes=[],setSolicitudes,actualizar}){
         docMio.setFontSize(16);docMio.setFont("helvetica","bold");
         docMio.text("MI GANANCIA - CIERRE DE QUINCENA",105,ym,{align:"center"});ym+=12;
         docMio.setFontSize(10);docMio.setFont("helvetica","normal");
-        docMio.text("Periodo: desde "+strDesde+" hasta "+hoy(),20,ym);ym+=6;
+        docMio.text("Periodo: desde "+strDesde+" hasta antes del "+strHasta,20,ym);ym+=6;
         docMio.text("Pagos registrados: "+todosPagosQuincena.length,20,ym);ym+=12;
         docMio.setFillColor(37,99,235);docMio.rect(20,ym,170,11,"F");
         docMio.setTextColor(255,255,255);docMio.setFontSize(11);docMio.setFont("helvetica","bold");
@@ -1402,7 +1448,7 @@ function Dashboard({datos,solicitudes=[],setSolicitudes,actualizar}){
         docMio.text("$"+miGanancia.toFixed(2),165,ym+10,{align:"right"});ym+=22;
         docMio.setTextColor(100,116,139);docMio.setFontSize(9);docMio.setFont("helvetica","normal");
         docMio.text("Generado por PrestJRC — "+hoy(),20,ym);
-        docMio.save("Mi_Ganancia_"+hoy()+".pdf");
+        docMio.save("Mi_Ganancia_"+strDesde+".pdf");
         alert("✔ "+generados+" liquidaciones + tu PDF de ganancia generados");
       }}>📦 Cierre de quincena</button>
     </div>
@@ -1539,20 +1585,8 @@ function ProveedorCard({p,sp,pct,color,datos,actualizar}){
   }).reduce((s,pg)=>s+(pg.gananciaProv||0),0);
   const intTotal=pagosDelProv.reduce((s,pg)=>s+(pg.gananciaProv||0),0);
   // Liquidación: pagos de la quincena de cobro actual (desde el último 15 o 30, hasta hoy)
-  const hoyD=new Date();
-  const dia=hoyD.getDate();
-  let inicioQuincena;
-  if(dia>=15&&dia<30){
-    inicioQuincena=new Date(hoyD.getFullYear(),hoyD.getMonth(),15);
-  } else if(dia>=30){
-    inicioQuincena=new Date(hoyD.getFullYear(),hoyD.getMonth(),30);
-  } else {
-    // dia 1-14: la ronda de cobro empezó el 30 del mes anterior
-    inicioQuincena=new Date(hoyD.getFullYear(),hoyD.getMonth()-1,30);
-  }
-  const strDesde=inicioQuincena.toISOString().split("T")[0];
-  const strHasta=hoyD.toISOString().split("T")[0];
-  const pagosFiltrados=pagosDelProv.filter(pg=>pg.fecha&&pg.fecha>=strDesde&&pg.fecha<=strHasta);
+  const {desde:strDesde,hasta:strHastaExcl}=limitesQuincena(ahoraEfectivo());
+  const pagosFiltrados=pagosDelProv.filter(pg=>pg.fecha&&pg.fecha>=strDesde&&pg.fecha<strHastaExcl);
 
   return <div style={{background:"#fff",borderRadius:10,padding:14,marginBottom:10,boxShadow:"0 1px 3px rgba(0,0,0,.07)"}}>
     <div style={{display:"flex",justifyContent:"space-between",marginBottom:6,cursor:"pointer"}} onClick={()=>setExpandido(!expandido)}>
@@ -1663,11 +1697,11 @@ function ProveedorCard({p,sp,pct,color,datos,actualizar}){
                   <button style={{padding:"5px 12px",background:"#2563eb",color:"#fff",border:"none",borderRadius:5,fontSize:12,cursor:"pointer",fontWeight:600}} onClick={()=>{
                     const pago=parseFloat(montoPagoInline);
                     if(!pago||isNaN(pago)||pago<=0) return;
-                    const rc=calcularPagoPrestamo(pr,tc,p.tasa/100,pago,soloCapInline);
+                    const rc=calcularPagoPrestamo(pr,tc,p.tasa/100,pago,soloCapInline,fechaEfectiva());
                     const {interesAplicado,capitalAplicado,nuevoSaldo,gananciaJorge,gananciaProv}=rc;
-                    const nuevoPago={id:Date.now().toString(),prestamoId:pr.id,fecha:hoy(),monto:pago,interesAplicado,capitalAplicado,saldoAnterior:pr.saldo,nuevoSaldo,gananciaJorge,gananciaProv,nota:"",
+                    const nuevoPago={id:Date.now().toString(),prestamoId:pr.id,fecha:fechaEfectiva(),monto:pago,interesAplicado,capitalAplicado,saldoAnterior:pr.saldo,nuevoSaldo,gananciaJorge,gananciaProv,nota:"",
                       proximoPagoAnterior:pr.proximoPago,estadoAnterior:pr.estado,interesPendienteAnterior:pr.interesPendiente||0,interesPendienteNuevo:rc.interesPendienteNuevo};
-                    const nuevosPrestamos=datos.prestamos.map(x=>x.id===pr.id?{...x,saldo:nuevoSaldo,estado:nuevoSaldo===0?"pagado":"activo",proximoPago:nuevoSaldo>0?proximaQuincena(hoy()):x.proximoPago,interesPendiente:rc.interesPendienteNuevo}:x);
+                    const nuevosPrestamos=datos.prestamos.map(x=>x.id===pr.id?{...x,saldo:nuevoSaldo,estado:nuevoSaldo===0?"pagado":"activo",proximoPago:nuevoSaldo>0?proximaQuincena(fechaEfectiva()):x.proximoPago,interesPendiente:rc.interesPendienteNuevo}:x);
                     actualizar({...datos,prestamos:nuevosPrestamos,pagos:[...datos.pagos,nuevoPago]});
                     setPagandoId(null);setMontoPagoInline("");
                     setPagadosSesion([...pagadosSesion,pr.id]);
@@ -1696,7 +1730,7 @@ function ProveedorCard({p,sp,pct,color,datos,actualizar}){
           })}</tbody>
         </table>}
       <div style={{marginTop:10,background:"#f0fdf4",padding:"6px 10px",borderRadius:6,fontSize:12,color:"#059669",marginBottom:8}}>
-        ✔ Liquidación: pagos del {strDesde} al {strHasta} ({pagosFiltrados.length} pagos)
+        ✔ Liquidación: pagos desde {strDesde} hasta antes del {strHastaExcl} ({pagosFiltrados.length} pagos)
       </div>
       <div style={{marginTop:8,display:"flex",gap:8,flexWrap:"wrap"}}>
         <button style={{padding:"8px 14px",background:"#059669",color:"#fff",border:"none",borderRadius:6,fontSize:13,cursor:"pointer",fontWeight:600}} onClick={()=>{
@@ -1904,7 +1938,7 @@ function Clientes({datos,actualizar}){
           const totalCapital=pagosCliente.reduce((s,p)=>s+(p.capitalAplicado||0),0);
           const saldoTotal=prestamosCliente.filter(p=>p.saldo>0).reduce((s,p)=>s+p.saldo,0);
           const ultimoPago=[...pagosCliente].sort((a,b)=>new Date(b.fecha)-new Date(a.fecha))[0];
-          const ahora=new Date();
+          const ahora=ahoraEfectivo();
           const enMora=prestamosCliente.some(p=>{
             if(!p.proximoPago||p.saldo===0) return false;
             return Math.floor((ahora-new Date(p.proximoPago+"T00:00:00"))/(1000*60*60*24))>3;
@@ -2288,7 +2322,7 @@ function Prestamos({datos,actualizar}){
     if(filtEstado && p.estado!==filtEstado) return false;
     if(filtTrabajo && (cl?.trabajo||"").trim()!==filtTrabajo) return false;
     if(filtColor){
-      const ahora=new Date();
+      const ahora=ahoraEfectivo();
       const proxPago=new Date(p.proximoPago+"T00:00:00");
       const diasVencido=Math.floor((ahora-proxPago)/(1000*60*60*24));
       const ultimoPago=[...datos.pagos].filter(x=>x.prestamoId===p.id).sort((a,b)=>new Date(b.fecha)-new Date(a.fecha))[0];
@@ -2432,7 +2466,7 @@ function Prestamos({datos,actualizar}){
           const cl=datos.clientes.find(c=>c.id===p.clienteId);
           const pv=provMap[p.proveedor];
           const tc=p.tasaCliente||0.15;
-          const ahora=new Date();
+          const ahora=ahoraEfectivo();
           const proxPago=new Date(p.proximoPago+"T00:00:00");
           const diasVencido=Math.floor((ahora-proxPago)/(1000*60*60*24));
           const ultimoPago=[...datos.pagos].filter(x=>x.prestamoId===p.id).sort((a,b)=>new Date(b.fecha)-new Date(a.fecha))[0];
@@ -2530,7 +2564,7 @@ function Prestamos({datos,actualizar}){
 function Pagos({datos,actualizar}){
   const [prestamoId,setPrestamoId]=React.useState("");
   const [montoPago,setMontoPago]=React.useState("");
-  const [fechaPago,setFechaPago]=React.useState(hoy());
+  const [fechaPago,setFechaPago]=React.useState(fechaEfectiva());
   const [nota,setNota]=React.useState("");
   const [detalle,setDetalle]=React.useState(null);
   const [buscarCliente,setBuscarCliente]=React.useState("");
