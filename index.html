@@ -56,7 +56,7 @@ const hoy = () => {const d=new Date();return d.getFullYear()+"-"+String(d.getMon
 const FT_KEY="prestjrc_fechaTrabajo";
 const fechaTrabajoGuardada=()=>{try{return localStorage.getItem(FT_KEY)||"";}catch(e){return "";}};
 const fechaEfectiva=()=>fechaTrabajoGuardada()||hoy();
-const ahoraEfectivo=()=>{const f=fechaTrabajoGuardada();return f?new Date(f+"T12:00:00"):new Date();};
+const ahoraEfectivo=()=>{const f=fechaTrabajoGuardada();return f?new Date(f+"T00:00:00"):new Date();};
 // Límites de la quincena de cobro que contiene la fecha ref (desde incluido, hasta excluido)
 const limitesQuincena=(ref)=>{
   const y=ref.getFullYear(),m=ref.getMonth()+1,d=ref.getDate();
@@ -1206,7 +1206,7 @@ function Dashboard({datos,solicitudes=[],setSolicitudes,actualizar}){
             if(d<15) sig=new Date(cursor.getFullYear(),cursor.getMonth(),15);
             else if(d<30) sig=new Date(cursor.getFullYear(),cursor.getMonth(),30);
             else sig=new Date(cursor.getFullYear(),cursor.getMonth()+1,15);
-            if(sig<=ahoraQ){q++;cursor=sig;} else break;
+            if(sig<ahoraQ){q++;cursor=sig;} else break;
           }
           return q;
         };
