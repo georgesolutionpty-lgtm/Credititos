@@ -130,7 +130,7 @@ async function guardarEnFirebase(datos){
 
 // PROTECCIÓN 1: versión de la app. Si otra pestaña/dispositivo ya usa una versión más nueva,
 // esta pestaña (vieja) se bloquea para no pisar datos con lógica antigua.
-const APP_VERSION="2026-12-22a";
+const APP_VERSION="2026-12-22b";
 async function verificarVersion(){
   try{
     const ref=window._fbDoc(window._db,"creditosApp","version");
@@ -2750,6 +2750,10 @@ function Pagos({datos,actualizar}){
         <input type="checkbox" checked={soloCapital} onChange={e=>{setSoloCapital(e.target.checked);setDetalle(null);}}/>
         Solo capital (sin interés)
       </label>
+      <div style={{flex:"1 1 100%"}}>
+        <div style={{fontSize:13,fontWeight:600,color:"#1e293b"}}>¿Cómo pagó el cliente? (obligatorio)</div>
+        <CampoMetodoPago mp={mp} setMp={setMp} st={s.input}/>
+      </div>
       <button style={s.btnSec} onClick={calcular}>Calcular</button>
     </div>
     {detalle && <div style={s.detalleBox}>
@@ -2771,9 +2775,6 @@ function Pagos({datos,actualizar}){
       <Fila label={`Ganancia ${detalle.prov.nombre.split(" ")[0]} (${detalle.prov.tasa}%)`} valor={fmt(detalle.gananciaProv)} color="#2563eb"/>
       <Fila label={`Tu ganancia (${((detalle.tc-detalle.prov.tasa/100)*100).toFixed(1)}%)`} valor={fmt(detalle.gananciaJorge)} color="#7c3aed" bold/>
       {detalle.prov.fondo && <p style={{color:"#059669",fontSize:12,marginTop:8}}>✔ Los intereses van al fondo mutuo.</p>}
-      <div style={s.divider}/>
-      <div style={{fontSize:13,fontWeight:600,color:"#1e293b"}}>¿Cómo pagó el cliente?</div>
-      <CampoMetodoPago mp={mp} setMp={setMp} st={s.input}/>
       <div style={{display:"flex",flexWrap:"wrap",gap:8,marginTop:12}}>
         <button style={{padding:"8px 14px",background:"#7c3aed",color:"#fff",border:"none",borderRadius:6,fontSize:13,cursor:"pointer",fontWeight:600}} onClick={()=>{
           const cl=datos.clientes.find(c=>c.id===detalle.p.clienteId);
