@@ -124,7 +124,45 @@ const datosIniciales = () => ({
 async function guardarEnFirebase(datos){
   try{
     await window._fbSetDoc(window._fbDoc(window._db,"creditosApp","datos"),datos);
-  }catch(e){console.error("Error guardando:",e);}
+    return true;
+  }catch(e){console.error("Error guardando:",e);return false;}
+}
+
+// PROTECCIÓN 1: versión de la app. Si otra pestaña/dispositivo ya usa una versión más nueva,
+// esta pestaña (vieja) se bloquea para no pisar datos con lógica antigua.
+const APP_VERSION="2026-12-22a";
+async function verificarVersion(){
+  try{
+    const ref=window._fbDoc(window._db,"creditosApp","version");
+    const snap=await window._fbGetDoc(ref);
+    const v=snap.exists()?(snap.data().version||""):"";
+    if(v && v>APP_VERSION){ try{ mostrarAvisoVersionVieja(); }catch(e){console.error(e);} return false; } // esta pestaña es vieja
+    if(v!==APP_VERSION){ await window._fbSetDoc(ref,{version:APP_VERSION,actualizado:new Date().toISOString()}); }
+    return true;
+  }catch(e){ console.error("Error verificando versión:",e); return true; } // si no se puede verificar, no se bloquea
+}
+function mostrarAvisoVersionVieja(){
+  if(document.getElementById("aviso-version-vieja")) return;
+  const d=document.createElement("div");
+  d.id="aviso-version-vieja";
+  d.style.cssText="position:fixed;inset:0;z-index:99999;background:rgba(15,23,42,.96);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center;font-family:sans-serif";
+  d.innerHTML='<div style="font-size:42px">🛑</div><div style="font-size:20px;font-weight:700">Esta pantalla tiene una versión vieja de la app</div><div style="font-size:15px;max-width:420px">Para no dañar tus datos, no se puede guardar desde aquí. Toca el botón para cargar la versión nueva.</div><button id="btn-recargar-version" style="padding:12px 22px;border:none;border-radius:8px;background:#2563eb;color:#fff;font-size:16px;font-weight:700">Cargar versión nueva</button>';
+  document.body.appendChild(d);
+  const btn=d.querySelector&&d.querySelector("#btn-recargar-version");
+  if(btn) btn.onclick=()=>{ window.location.href=window.location.pathname+"?v="+Date.now(); };
+}
+
+// PROTECCIÓN 2: freno. Cuenta cuántos pagos, préstamos y clientes que hoy están guardados
+// desaparecerían con este guardado.
+function contarPerdidos(remoto,fusion){
+  const r={pagos:0,prestamos:0,clientes:0,total:0};
+  if(!remoto||!fusion) return r;
+  ["pagos","prestamos","clientes"].forEach(k=>{
+    const ids=new Set((fusion[k]||[]).map(x=>x&&x.id));
+    r[k]=(remoto[k]||[]).filter(x=>x&&!ids.has(x.id)).length;
+    r.total+=r[k];
+  });
+  return r;
 }
 
 // Combina un arreglo (clientes, prestamos, pagos, proveedores) por "id",
@@ -259,6 +297,42 @@ const s={
   detalleBox:{background:"#fff",border:"2px solid #2563eb",borderRadius:10,padding:16,marginBottom:20},
   divider:{height:1,background:"#e2e8f0",margin:"10px 0"},
 };
+
+// Cómo pagó el cliente: efectivo o banco (con banco y número de confirmación)
+const BANCOS=["Global Bank","Banco General","BAC"];
+const MP_VACIO={metodo:"",banco:"",otro:"",ref:""};
+function validarMetodoPago(mp,pagos){
+  if(!mp.metodo) return {error:"Elige cómo pagó el cliente: Efectivo o Banco."};
+  if(mp.metodo==="efectivo") return {campos:{metodoPago:"efectivo"}};
+  const banco=mp.banco==="Otro"?(mp.otro||"").trim():mp.banco;
+  if(!banco) return {error:"Elige el banco por donde pagó el cliente."};
+  const ref=(mp.ref||"").trim();
+  if(!ref) return {error:"Escribe el número de confirmación del banco."};
+  const dup=(pagos||[]).find(x=>x.referencia&&x.banco&&String(x.referencia).trim().toLowerCase()===ref.toLowerCase()&&String(x.banco).trim().toLowerCase()===banco.toLowerCase());
+  return {campos:{metodoPago:"banco",banco,referencia:ref},duplicado:dup||null};
+}
+function textoMetodoPago(pg){
+  if(pg.metodoPago==="banco") return "🏦 "+(pg.banco||"Banco")+" #"+(pg.referencia||"");
+  if(pg.metodoPago==="efectivo") return "💵 Efectivo";
+  return "—";
+}
+function CampoMetodoPago({mp,setMp,st}){
+  const cambiar=(c)=>setMp({...mp,...c});
+  return <div style={{display:"flex",gap:6,flexWrap:"wrap",alignItems:"center",margin:"8px 0"}}>
+    <select style={st} value={mp.metodo} onChange={e=>cambiar({metodo:e.target.value})}>
+      <option value="">¿Cómo pagó? (obligatorio)…</option>
+      <option value="efectivo">💵 Efectivo</option>
+      <option value="banco">🏦 Banco</option>
+    </select>
+    {mp.metodo==="banco" && <select style={st} value={mp.banco} onChange={e=>cambiar({banco:e.target.value})}>
+      <option value="">Banco…</option>
+      {BANCOS.map(b=><option key={b} value={b}>{b}</option>)}
+      <option value="Otro">Otro banco</option>
+    </select>}
+    {mp.metodo==="banco" && mp.banco==="Otro" && <input style={st} placeholder="Nombre del banco" value={mp.otro} onChange={e=>cambiar({otro:e.target.value})}/>}
+    {mp.metodo==="banco" && <input style={st} placeholder="# confirmación del banco" value={mp.ref} onChange={e=>cambiar({ref:e.target.value})}/>}
+  </div>;
+}
 
 function Tarjeta({titulo,valor,color}){
   return <div style={{...s.card,borderTop:`4px solid ${color}`}}>
@@ -498,6 +572,7 @@ function ProvRegistrarPago({datos,proveedor,actualizar}){
   const [soloCapital,setSoloCapital]=React.useState(false);
   const [msg,setMsg]=React.useState("");
   const [bloqueado,setBloqueado]=React.useState(false);
+  const [mp,setMp]=React.useState(MP_VACIO);
   const activos=datos.prestamos.filter(p=>p.proveedor===proveedor.id&&p.saldo>0)
     .map(p=>({...p,cliente:datos.clientes.find(c=>c.id===p.clienteId)}))
     .filter(p=>!buscar||(p.cliente?.nombre||"").toLowerCase().includes(buscar.toLowerCase()));
@@ -516,6 +591,9 @@ function ProvRegistrarPago({datos,proveedor,actualizar}){
 
   const registrar=()=>{
     if(bloqueado||!d||!p) return;
+    const vmp=validarMetodoPago(mp,datos.pagos);
+    if(vmp.error){alert(vmp.error);return;}
+    if(vmp.duplicado && !confirm("⚠ Este número de confirmación ya se usó en otro pago (fecha "+vmp.duplicado.fecha+", "+provFmt(vmp.duplicado.monto)+"). ¿Registrar igual?")) return;
     if(!confirm("¿Registrar pago de "+provFmt(d.pago)+" de "+(cliente?.nombre||"cliente")+"?")) return;
     setBloqueado(true); setTimeout(()=>setBloqueado(false),2500);
     const pagoId=Date.now().toString();
@@ -523,7 +601,7 @@ function ProvRegistrarPago({datos,proveedor,actualizar}){
       saldoAnterior:p.saldo,nuevoSaldo:d.nuevoSaldo,gananciaJorge:d.gananciaJorge,gananciaProv:d.gananciaProv,nota:"",
       proximoPagoAnterior:p.proximoPago,estadoAnterior:p.estado,
       interesPendienteAnterior:p.interesPendiente||0,interesPendienteNuevo:d.interesPendienteNuevo,
-      registradoPor:proveedor.nombre};
+      registradoPor:proveedor.nombre,...vmp.campos};
     const nuevosPrestamos=datos.prestamos.map(pr=>pr.id===p.id?{...pr,saldo:d.nuevoSaldo,estado:d.nuevoSaldo===0?"pagado":"activo",proximoPago:d.nuevoSaldo>0?proximaQuincena(fechaPago):pr.proximoPago,interesPendiente:d.interesPendienteNuevo}:pr);
     let nf={...datos.fondoMutuo};
     if(proveedor.fondo){
@@ -532,7 +610,7 @@ function ProvRegistrarPago({datos,proveedor,actualizar}){
     }
     actualizar({...datos,prestamos:nuevosPrestamos,pagos:[...datos.pagos,pago],fondoMutuo:nf});
     setMsg("✔ Pago de "+provFmt(d.pago)+" registrado ("+(cliente?.nombre||"")+")");
-    setPrestamoId("");setMontoPago("");setBuscar("");setSoloCapital(false);
+    setPrestamoId("");setMontoPago("");setBuscar("");setSoloCapital(false);setMp(MP_VACIO);
   };
 
   return <div style={provCard}>
@@ -555,6 +633,7 @@ function ProvRegistrarPago({datos,proveedor,actualizar}){
       <div>Nuevo saldo: <b style={{color:"#059669"}}>{provFmt(d.nuevoSaldo)}</b></div>
       {d.interesPendienteNuevo>0.005 && <div style={{color:"#92400e",fontWeight:600}}>⚠ Quedará interés pendiente: {provFmt(d.interesPendienteNuevo)}</div>}
     </div>}
+    <CampoMetodoPago mp={mp} setMp={setMp} st={provInput}/>
     <button style={{...provBtn,opacity:(bloqueado||!d)?0.6:1}} onClick={registrar} disabled={!d}>Registrar pago</button>
     {msg && <p style={{marginTop:10,fontSize:13,color:"#166534",fontWeight:600}}>{msg}</p>}
   </div>;
@@ -740,6 +819,7 @@ function App(){
         setMsg("☁ Conectado");
         // Crear backup automático diario
         crearBackupAutomatico(d);
+        verificarVersion();
       } else {
         // Solo usar localStorage si Firebase no tiene datos
         try{
@@ -775,6 +855,7 @@ function App(){
   React.useEffect(()=>{
     const refrescar=async()=>{
       if(!ultimoSyncRef.current) return;
+      verificarVersion();
       try{
         const remoto=await cargarDeFirebase();
         if(!remoto) return;
@@ -794,6 +875,8 @@ function App(){
   },[]);
 
   const actualizar=async(nd)=>{
+    // PROTECCIÓN 1: si esta pestaña tiene una versión vieja, no se guarda nada
+    if(!(await verificarVersion())){ return; }
     setDatos(nd); // reflejar el cambio en pantalla de inmediato
     setMsg("⏳ Guardando...");
     try{
@@ -802,7 +885,20 @@ function App(){
       // estaba abierto. Se combinan ambos en vez de sobrescribir todo.
       const remoto=await cargarDeFirebase();
       const fusion=mergeDatosParaGuardar(ultimoSyncRef.current,nd,remoto);
-      await guardarEnFirebase(fusion);
+      // PROTECCIÓN 2: si este guardado borraría varios registros, pedir confirmación y guardar copia antes
+      const perdidos=contarPerdidos(remoto,fusion);
+      if(perdidos.total>3){
+        const ok=window.confirm("⚠ CUIDADO: este cambio borraría "+perdidos.pagos+" pago(s), "+perdidos.prestamos+" préstamo(s) y "+perdidos.clientes+" cliente(s) que hoy están guardados.\n\nSi NO lo hiciste a propósito, toca Cancelar y no se guarda nada.\n\n¿Continuar y borrar?");
+        if(!ok){
+          setDatos(remoto); ultimoSyncRef.current=remoto;
+          setMsg("🛑 Cancelado: no se guardó nada");
+          setTimeout(()=>setMsg(""),4000);
+          return;
+        }
+        try{ await window._fbSetDoc(window._fbDoc(window._db,"backups","seguridad_antes_borrado_"+Date.now()),{...remoto,fechaBackup:hoy(),nota:"copia automática antes de un borrado grande"}); }catch(e){console.error("Error copia de seguridad:",e);}
+      }
+      const guardado=await guardarEnFirebase(fusion);
+      if(!guardado) throw new Error("No se pudo escribir en Firebase");
       ultimoSyncRef.current=fusion;
       setDatos(fusion);
       localStorage.setItem("creditosApp_v3",JSON.stringify(fusion));
@@ -935,7 +1031,7 @@ function App(){
     <header style={s.header}>
       <div style={s.headerInner}>
         <span style={s.logo}>💰 PrestJRC</span>
-        <span style={s.subtitle}>Gestión de préstamos</span>
+        <span style={s.subtitle}>Gestión de préstamos · v{APP_VERSION}</span>
         <div style={s.headerActions}>
           {msg && <span style={s.guardadoMsg}>{msg}</span>}
           <button style={s.btnHeader} onClick={exportar}>⬇ JSON</button>
@@ -1561,6 +1657,7 @@ function ProveedorCard({p,sp,pct,color,datos,actualizar}){
   const [pagandoId,setPagandoId]=React.useState(null);
   const [montoPagoInline,setMontoPagoInline]=React.useState("");
   const [soloCapInline,setSoloCapInline]=React.useState(false);
+  const [mpInline,setMpInline]=React.useState(MP_VACIO);
   const [expandido,setExpandido]=React.useState(false);
   const [seleccionados,setSeleccionados]=React.useState([]);
   const [pagadosSesion,setPagadosSesion]=React.useState([]);
@@ -1683,7 +1780,7 @@ function ProveedorCard({p,sp,pct,color,datos,actualizar}){
               <td style={{padding:"7px 8px",borderTop:"1px solid #f1f5f9"}}>
                 <button style={{padding:"4px 8px",background:estaPagando?"#dc2626":"#059669",color:"#fff",border:"none",borderRadius:4,fontSize:11,cursor:"pointer"}} onClick={()=>{
                   if(estaPagando){setPagandoId(null);}
-                  else{setPagandoId(pr.id);setMontoPagoInline("");setSoloCapInline(false);}
+                  else{setPagandoId(pr.id);setMontoPagoInline("");setSoloCapInline(false);setMpInline(MP_VACIO);}
                 }}>{estaPagando?"✕":"💳 Pagar"}</button>
               </td>
             </tr>
@@ -1694,13 +1791,17 @@ function ProveedorCard({p,sp,pct,color,datos,actualizar}){
                   <label style={{fontSize:11,display:"flex",alignItems:"center",gap:4}}>
                     <input type="checkbox" checked={soloCapInline} onChange={e=>setSoloCapInline(e.target.checked)}/> Solo capital
                   </label>
+                  <CampoMetodoPago mp={mpInline} setMp={setMpInline} st={{padding:"5px 8px",border:"1px solid #d1d5db",borderRadius:5,fontSize:12}}/>
                   <button style={{padding:"5px 12px",background:"#2563eb",color:"#fff",border:"none",borderRadius:5,fontSize:12,cursor:"pointer",fontWeight:600}} onClick={()=>{
                     const pago=parseFloat(montoPagoInline);
                     if(!pago||isNaN(pago)||pago<=0) return;
+                    const vmp=validarMetodoPago(mpInline,datos.pagos);
+                    if(vmp.error){alert(vmp.error);return;}
+                    if(vmp.duplicado && !confirm("⚠ Este número de confirmación ya se usó en otro pago (fecha "+vmp.duplicado.fecha+", "+fmt(vmp.duplicado.monto)+"). ¿Registrar igual?")) return;
                     const rc=calcularPagoPrestamo(pr,tc,p.tasa/100,pago,soloCapInline,fechaEfectiva());
                     const {interesAplicado,capitalAplicado,nuevoSaldo,gananciaJorge,gananciaProv}=rc;
                     const nuevoPago={id:Date.now().toString(),prestamoId:pr.id,fecha:fechaEfectiva(),monto:pago,interesAplicado,capitalAplicado,saldoAnterior:pr.saldo,nuevoSaldo,gananciaJorge,gananciaProv,nota:"",
-                      proximoPagoAnterior:pr.proximoPago,estadoAnterior:pr.estado,interesPendienteAnterior:pr.interesPendiente||0,interesPendienteNuevo:rc.interesPendienteNuevo};
+                      proximoPagoAnterior:pr.proximoPago,estadoAnterior:pr.estado,interesPendienteAnterior:pr.interesPendiente||0,interesPendienteNuevo:rc.interesPendienteNuevo,...vmp.campos};
                     const nuevosPrestamos=datos.prestamos.map(x=>x.id===pr.id?{...x,saldo:nuevoSaldo,estado:nuevoSaldo===0?"pagado":"activo",proximoPago:nuevoSaldo>0?proximaQuincena(fechaEfectiva()):x.proximoPago,interesPendiente:rc.interesPendienteNuevo}:x);
                     actualizar({...datos,prestamos:nuevosPrestamos,pagos:[...datos.pagos,nuevoPago]});
                     setPagandoId(null);setMontoPagoInline("");
@@ -1715,7 +1816,7 @@ function ProveedorCard({p,sp,pct,color,datos,actualizar}){
       <h4 style={{fontSize:12,fontWeight:600,color:"#475569",margin:"12px 0 6px"}}>Historial de pagos</h4>
       {pagosDelProv.length===0?<p style={{color:"#94a3b8",fontSize:12}}>Sin pagos registrados.</p>:
         <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
-          <thead><tr>{["Fecha","Cliente","Pago","Interés","Capital","Tu ganancia"].map(h=><th key={h} style={{background:"#f1f5f9",padding:"6px 8px",textAlign:"left",fontWeight:600,color:"#475569",fontSize:11}}>{h}</th>)}</tr></thead>
+          <thead><tr>{["Fecha","Cliente","Pago","Cómo pagó","Interés","Capital","Tu ganancia"].map(h=><th key={h} style={{background:"#f1f5f9",padding:"6px 8px",textAlign:"left",fontWeight:600,color:"#475569",fontSize:11}}>{h}</th>)}</tr></thead>
           <tbody>{[...pagosDelProv].sort((a,b)=>new Date(b.fecha)-new Date(a.fecha)).map(pg=>{
             const prl=datos.prestamos.find(x=>x.id===pg.prestamoId);
             const cll=datos.clientes.find(c=>c.id===prl?.clienteId);
@@ -1723,6 +1824,7 @@ function ProveedorCard({p,sp,pct,color,datos,actualizar}){
               <td style={{padding:"6px 8px",borderTop:"1px solid #f1f5f9"}}>{pg.fecha}</td>
               <td style={{padding:"6px 8px",borderTop:"1px solid #f1f5f9"}}>{cll?.nombre||"—"}</td>
               <td style={{padding:"6px 8px",borderTop:"1px solid #f1f5f9"}}>{fmt(pg.monto)}</td>
+              <td style={{padding:"6px 8px",borderTop:"1px solid #f1f5f9",fontSize:10}}>{textoMetodoPago(pg)}</td>
               <td style={{padding:"6px 8px",borderTop:"1px solid #f1f5f9"}}>{fmt(pg.interesAplicado)}</td>
               <td style={{padding:"6px 8px",borderTop:"1px solid #f1f5f9"}}>{fmt(pg.capitalAplicado)}</td>
               <td style={{padding:"6px 8px",borderTop:"1px solid #f1f5f9",color:"#7c3aed",fontWeight:600}}>{fmt(pg.gananciaJorge)}</td>
@@ -2567,6 +2669,7 @@ function Pagos({datos,actualizar}){
   const [fechaPago,setFechaPago]=React.useState(fechaEfectiva());
   const [nota,setNota]=React.useState("");
   const [detalle,setDetalle]=React.useState(null);
+  const [mp,setMp]=React.useState(MP_VACIO);
   const [buscarCliente,setBuscarCliente]=React.useState("");
   const provMap=Object.fromEntries(datos.proveedores.map(p=>[p.id,p]));
   const prestamosActivos=datos.prestamos.filter(p=>p.saldo>0).map(p=>({...p,cliente:datos.clientes.find(c=>c.id===p.clienteId)}));
@@ -2585,13 +2688,16 @@ function Pagos({datos,actualizar}){
     setDetalle({...r,tc,prov,p,soloCapital});
   };
   const registrar=()=>{
-    if(!detalle) return;
+    if(!detalle) return false;
+    const vmp=validarMetodoPago(mp,datos.pagos);
+    if(vmp.error){alert(vmp.error);return false;}
+    if(vmp.duplicado && !confirm("⚠ Este número de confirmación ya se usó en otro pago (fecha "+vmp.duplicado.fecha+", "+fmt(vmp.duplicado.monto)+"). ¿Registrar igual?")) return false;
     const {nuevoSaldo,gananciaJorge,gananciaProv,p}=detalle;
     const pagoId=Date.now().toString();
     const pago={id:pagoId,prestamoId,fecha:fechaPago,monto:parseFloat(montoPago),interesAplicado:detalle.interesAplicado,capitalAplicado:detalle.capitalAplicado,
       saldoAnterior:p.saldo,nuevoSaldo,gananciaJorge,gananciaProv,nota,
       // Guardamos el estado exacto del préstamo ANTES de este pago, para poder revertirlo si se borra por error
-      proximoPagoAnterior:p.proximoPago, estadoAnterior:p.estado, interesPendienteAnterior:p.interesPendiente||0, interesPendienteNuevo:detalle.interesPendienteNuevo};
+      proximoPagoAnterior:p.proximoPago, estadoAnterior:p.estado, interesPendienteAnterior:p.interesPendiente||0, interesPendienteNuevo:detalle.interesPendienteNuevo, ...vmp.campos};
     const nuevosPrestamos=datos.prestamos.map(pr=>pr.id===prestamoId?{...pr,saldo:nuevoSaldo,estado:nuevoSaldo===0?"pagado":"activo",proximoPago:nuevoSaldo>0?proximaQuincena(fechaPago):pr.proximoPago,interesPendiente:detalle.interesPendienteNuevo}:pr);
     let nf={...datos.fondoMutuo};
     if(detalle.prov.fondo){
@@ -2599,7 +2705,8 @@ function Pagos({datos,actualizar}){
       nf.movimientos=[...nf.movimientos,{fecha:fechaPago,tipo:"Interés cobrado",monto:detalle.interesAplicado,detalle:`Pago de ${datos.clientes.find(c=>c.id===p.clienteId)?.nombre}`,pagoId}];
     }
     actualizar({...datos,prestamos:nuevosPrestamos,pagos:[...datos.pagos,pago],fondoMutuo:nf});
-    setPrestamoId("");setMontoPago("");setNota("");setDetalle(null);
+    setPrestamoId("");setMontoPago("");setNota("");setDetalle(null);setMp(MP_VACIO);
+    return true;
   };
   const eliminarPago=(pg)=>{
     if(!confirm(`¿Deshacer este pago de ${fmt(pg.monto)}? El préstamo volverá a su saldo y fecha de antes de este pago.`)) return;
@@ -2664,6 +2771,9 @@ function Pagos({datos,actualizar}){
       <Fila label={`Ganancia ${detalle.prov.nombre.split(" ")[0]} (${detalle.prov.tasa}%)`} valor={fmt(detalle.gananciaProv)} color="#2563eb"/>
       <Fila label={`Tu ganancia (${((detalle.tc-detalle.prov.tasa/100)*100).toFixed(1)}%)`} valor={fmt(detalle.gananciaJorge)} color="#7c3aed" bold/>
       {detalle.prov.fondo && <p style={{color:"#059669",fontSize:12,marginTop:8}}>✔ Los intereses van al fondo mutuo.</p>}
+      <div style={s.divider}/>
+      <div style={{fontSize:13,fontWeight:600,color:"#1e293b"}}>¿Cómo pagó el cliente?</div>
+      <CampoMetodoPago mp={mp} setMp={setMp} st={s.input}/>
       <div style={{display:"flex",flexWrap:"wrap",gap:8,marginTop:12}}>
         <button style={{padding:"8px 14px",background:"#7c3aed",color:"#fff",border:"none",borderRadius:6,fontSize:13,cursor:"pointer",fontWeight:600}} onClick={()=>{
           const cl=datos.clientes.find(c=>c.id===detalle.p.clienteId);
@@ -2691,7 +2801,7 @@ function Pagos({datos,actualizar}){
           doc.save("Recibo_"+(cl?.nombre||"cliente").replace(/ /g,"_")+"_"+fechaPago+".pdf");
         }}>🧾 Recibo</button>
         <button style={s.btn} onClick={()=>{
-          registrar();
+          if(registrar()===false) return;
           const cl=datos.clientes.find(c=>c.id===detalle.p.clienteId);
           if(cl?.correo){
             emailjs.send("service_0mcoebn","template_fthz1c1",{
@@ -2758,7 +2868,7 @@ function QuincenaGrupo({grupo,abierta,datos,provMap,actualizar,fmt,s,eliminarPag
     </div>
     {abierto && <div style={{overflowX:"auto"}}>
       <table style={{width:"100%",borderCollapse:"collapse",fontSize:13,background:"#fff"}}>
-        <thead><tr>{["Fecha","Cliente","Proveedor","Pago","Interés","Capital","Nuevo saldo","Tu ganancia",""].map(h=><th key={h} style={s.th}>{h}</th>)}</tr></thead>
+        <thead><tr>{["Fecha","Cliente","Proveedor","Pago","Cómo pagó","Interés","Capital","Nuevo saldo","Tu ganancia",""].map(h=><th key={h} style={s.th}>{h}</th>)}</tr></thead>
         <tbody>{grupo.pagos.map(pg=>{
           const pr=datos.prestamos.find(x=>x.id===pg.prestamoId);
           const pv=pr?provMap[pr.proveedor]:null;
@@ -2769,6 +2879,7 @@ function QuincenaGrupo({grupo,abierta,datos,provMap,actualizar,fmt,s,eliminarPag
             </td>
             <td style={s.td}>{pv?.nombre.split(" ")[0]||"—"}</td>
             <td style={s.td}>{fmt(pg.monto)}</td>
+            <td style={{...s.td,fontSize:11}}>{textoMetodoPago(pg)}</td>
             <td style={s.td}>{fmt(pg.interesAplicado)}</td>
             <td style={s.td}>{fmt(pg.capitalAplicado)}</td>
             <td style={s.td}>{fmt(pg.nuevoSaldo)}</td>
@@ -2779,7 +2890,7 @@ function QuincenaGrupo({grupo,abierta,datos,provMap,actualizar,fmt,s,eliminarPag
         <tfoot><tr style={{background:"#f1f5f9"}}>
           <td colSpan="3" style={{...s.td,fontWeight:700}}>SUBTOTAL</td>
           <td style={{...s.td,fontWeight:700}}>{fmt(grupo.total)}</td>
-          <td colSpan="3"></td>
+          <td colSpan="4"></td>
           <td style={{...s.td,fontWeight:700,color:"#7c3aed"}}>{fmt(grupo.ganancia)}</td>
           <td></td>
         </tr></tfoot>
